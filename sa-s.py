@@ -1082,8 +1082,8 @@ def make_job(company, website, industry, careers_url, source,
 
 
 def flush_jobs():
-    if all_jobs:
-        pd.DataFrame(all_jobs).drop_duplicates(subset="Job URL").to_csv(JOBS_FILE, index=False)
+    jobs = pd.DataFrame(all_jobs, columns=['Job Title', 'Job Type', 'Job Qualifications', 'Job Experience', 'Job Location', 'Job Field', 'Date Posted', 'Deadline', 'Job Description', 'Application', 'Company URL', 'Company Name', 'Company Logo', 'Company Industry', 'Company Founded', 'Company Type', 'Company Website', 'Company Address', 'Company Details', 'Job URL', 'Estimated Deadline', 'Salary Range'])
+    jobs.drop_duplicates(subset="Job URL").to_csv(JOBS_FILE, index=False)
     if company_results:
         pd.DataFrame(company_results).to_csv(COMPANIES_FILE, index=False)
 
