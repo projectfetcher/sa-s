@@ -2553,6 +2553,84 @@ async def kompass_companies(page, cp, process_fn):
 # ══════════════════════════════════════════════════════════════
 # MAIN
 # ══════════════════════════════════════════════════════════════
+def publish_new_jobs(jobs):
+    import hashlib
+    from html import escape
+
+    base = os.environ.get("WP_BASE_URL", "").strip().rstrip("/")
+    user = os.environ.get("WP_USERNAME", "")
+    password = os.environ.get("WP_APP_PASSWORD", "")
+    if not all((base, user, password)):
+        print("WordPress publication needs WP_BASE_URL, WP_USERNAME and WP_APP_PASSWORD.")
+        return
+    if urlparse(base).scheme != "https" or not urlparse(base).hostname:
+        raise ValueError("WP_BASE_URL must be an HTTPS WordPress URL")
+    if not base.endswith("/wp-json/wp/v2"):
+        base += "/wp-json/wp/v2"
+
+    session = requests.Session()
+    session.auth = (user, password)
+    bot_key = os.environ.get("INTERNAL_BOT_KEY", "")
+    if bot_key:
+        session.headers["X-Internal-Auth"] = bot_key
+    endpoint = f"{base}/job-listings"
+    published = 0
+    failures = 0
+    seen = set()
+    with session:
+        for job in jobs:
+            source_url = str(job.get("Job URL") or "").strip()
+            application = str(job.get("Application") or "").strip()
+            title = clean(job.get("Job Title"))
+            description = clean(job.get("Job Description"), 2000)
+            if not source_url or not title or not description or source_url in seen:
+                continue
+            seen.add(source_url)
+            email = re.fullmatch(r"[\w.+%\-]+@[\w.\-]+\.[A-Za-z]{2,}", application)
+            if not email and not re.fullmatch(r"https?://[^\s/]+(?:/[^\s]*)?", application):
+                continue
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", job.get("Deadline") or "") and job["Deadline"] < datetime.now().date().isoformat():
+                continue
+            slug = "sa-" + hashlib.sha256(source_url.encode()).hexdigest()[:20]
+            apply_href = f"mailto:{application}" if email else application
+            apply_label = "Email your application" if email else "Open the application page"
+            content = f'<p>{escape(description)}</p><p><strong>How to apply</strong><br><a href="{escape(apply_href, quote=True)}">{apply_label}</a></p>'
+            payload = {
+                "slug": slug,
+                "title": title,
+                "content": content,
+                "status": "publish",
+                "meta": {
+                    "_job_title": title,
+                    "_job_location": job.get("Job Location") or "Saudi Arabia",
+                    "_job_description": description,
+                    "_application": application,
+                    "_company_name": job.get("Company Name") or "",
+                    "_company_website": job.get("Company Website") or "",
+                },
+            }
+            try:
+                existing = session.get(endpoint, params={"slug": slug}, timeout=20, allow_redirects=False)
+                if existing.status_code != 200:
+                    raise ValueError(f"listing lookup returned HTTP {existing.status_code}")
+                if existing.json():
+                    continue
+                response = session.post(endpoint, json=payload, timeout=25, allow_redirects=False)
+                if response.status_code not in (200, 201):
+                    raise ValueError(f"publication returned HTTP {response.status_code}")
+                post = response.json()
+                if post.get("status") != "publish" or not post.get("id"):
+                    raise ValueError("WordPress did not confirm publication")
+                published += 1
+                print(f"Published WordPress job {post['id']}: {title}")
+            except (requests.RequestException, ValueError) as error:
+                failures += 1
+                print(f"Publication failed for {slug}: {error}")
+    print(f"WordPress jobs published: {published}; failed: {failures}")
+    if failures:
+        raise RuntimeError("Some Saudi jobs could not be published")
+
+
 async def main():
     global all_jobs, company_results
 
@@ -2565,6 +2643,7 @@ async def main():
         print(f"   ▶  Resuming — {len(all_jobs)} jobs already saved")
     if Path(COMPANIES_FILE).exists():
         company_results = pd.read_csv(COMPANIES_FILE).to_dict("records")
+    previous_jobs = len(all_jobs)
     discovered_domains.update(cp.get("processed_domains", []))
 
     async with async_playwright() as pw:
@@ -2592,6 +2671,8 @@ async def main():
         await browser.close()
 
     flush_jobs()
+
+    publish_new_jobs(all_jobs[previous_jobs:])
 
     total_jobs      = len(all_jobs)
     total_companies = len(company_results)
